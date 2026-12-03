@@ -1,0 +1,125 @@
+@import "tailwindcss";
+
+:root {
+  --vil-green: #1ecd56;
+  --vil-green-dark: #56b259;
+  --vil-ink: #181e19;
+  --vil-body: #5f695f;
+  --vil-surface: #f1f6f2;
+  --vil-surface-warm: #f8f7f2;
+  --vil-white: #ffffff;
+  --vil-sage: #a4b6a4;
+  --vil-border: #e2ebe2;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Noto Serif', Georgia, serif;
+    color: var(--vil-body);
+    background-color: var(--vil-white);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: 'Poppins', system-ui, -apple-system, sans-serif;
+    color: var(--vil-ink);
+    text-wrap: balance;
+  }
+
+  button,
+  nav,
+  label {
+    font-family: 'Poppins', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: 'Poppins', system-ui, -apple-system, sans-serif;
+}
+
+.font-serif-body {
+  font-family: 'Noto Serif', Georgia, serif;
+}
+
+/* Signature green outline button from valueingredientsltd.ng */
+.vil-btn-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-family: 'Poppins', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  line-height: 1;
+  padding: 1rem 1.75rem;
+  border: 1.5px solid #1ecd56;
+  color: #1ecd56;
+  background-color: transparent;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vil-btn-outline:hover {
+  background-color: #1ecd56;
+  color: #ffffff;
+}
+
+.vil-btn-outline:active {
+  transform: translateY(1px);
+}
+
+.vil-btn-solid {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-family: 'Poppins', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  line-height: 1;
+  padding: 1rem 1.75rem;
+  border: 1.5px solid #1ecd56;
+  background-color: #1ecd56;
+  color: #ffffff;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vil-btn-solid:hover {
+  background-color: #56b259;
+  border-color: #56b259;
+}
+
+.vil-btn-solid:active {
+  transform: translateY(1px);
+}
+
+/* Signature subtle dotted pattern backdrop used behind farm imagery */
+.vil-dots-bg {
+  background-image: radial-gradient(#a4b6a4 1.5px, transparent 1.5px);
+  background-size: 16px 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

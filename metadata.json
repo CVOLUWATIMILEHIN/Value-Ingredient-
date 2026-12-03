@@ -1,0 +1,6 @@
+{
+  "name": "Value Ingredients LTD",
+  "description": "Quality Farm Foods — Agro-processing, food production, and sustainable agribusiness in Nigeria. Makers of Royal Value Foods.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
