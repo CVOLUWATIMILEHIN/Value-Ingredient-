@@ -1,8 +1,10 @@
 import { lazy, Suspense, useEffect, useMemo } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { RouterProvider, useRouter } from './context/RouterContext';
 import { CmsProvider, useCms } from './context/CmsContext';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { WhatsAppFloat } from './components/WhatsAppFloat';
 import { HomePage } from './pages/HomePage';
 import { AboutPage } from './pages/AboutPage';
@@ -82,15 +84,17 @@ function AppShell() {
 
   if (route === '/admin') {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#F5F7F5] flex items-center justify-center text-sm text-slate-600">
-            Loading Admin Portal...
-          </div>
-        }
-      >
-        <AdminPage />
-      </Suspense>
+      <ErrorBoundary fallbackTitle="Admin Portal Notice">
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F5F7F5] flex items-center justify-center text-sm text-slate-600">
+              Loading Admin Portal...
+            </div>
+          }
+        >
+          <AdminPage />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -109,7 +113,19 @@ function AppShell() {
     <div className="min-h-screen flex flex-col bg-white text-[#5f695f]">
       <Header />
       <main id="content" className="flex-1">
-        {renderPage()}
+        <ErrorBoundary>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={route}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
+            >
+              {renderPage()}
+            </motion.div>
+          </AnimatePresence>
+        </ErrorBoundary>
       </main>
       <Footer />
       <WhatsAppFloat />
@@ -119,10 +135,14 @@ function AppShell() {
 
 export default function App() {
   return (
-    <CmsProvider>
-      <RouterProvider>
-        <AppShell />
-      </RouterProvider>
-    </CmsProvider>
+    <ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <CmsProvider>
+          <RouterProvider>
+            <AppShell />
+          </RouterProvider>
+        </CmsProvider>
+      </MotionConfig>
+    </ErrorBoundary>
   );
 }

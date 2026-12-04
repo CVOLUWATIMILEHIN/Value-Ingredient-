@@ -50,6 +50,21 @@ const RESERVED_SLUGS = new Set([
 ]);
 const VALID_ROLES: AdminRole[] = ['super_admin', 'admin', 'content_editor', 'finance_manager'];
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const MAX_RATE_LIMIT_BUCKETS = 10000;
+const EPHEMERAL_RUNTIME_SECRET = crypto.randomBytes(32).toString('hex');
+const DUMMY_PASSWORD_CREDS = {
+  salt: crypto.randomBytes(16).toString('hex'),
+  hash: crypto.scryptSync('vil-dummy-timing-guard', '0011223344556677', 64).toString('hex'),
+  updatedAt: '1970-01-01T00:00:00.000Z',
+};
+const PACKAGING_MULTIPLIER: Record<string, number> = {
+  '1 kg': 0.3,
+  '5 kg': 1,
+  '10 kg': 1.9,
+  'Bulk order': 5,
+};
+const ALLOWED_ORDER_ID_REGEX = /^[A-Z0-9-]{4,48}$/;
+const ALLOWED_PARAM_ID_REGEX = /^[A-Za-z0-9_-]{1,80}$/;
 
 interface AdminSession {
   sessionId: string;
@@ -68,6 +83,7 @@ interface SignedTokenPayload {
   email: string;
   role: AdminRole;
   env: boolean;
+  pat?: string;
   exp: number;
 }
 
@@ -99,8 +115,128 @@ function getSigningSecret(db: DatabaseSchema): string {
   }
   const passcode = getEnvAdminPasscode();
   if (passcode) return passcode;
-  if (db.sessionSecret) return db.sessionSecret;
-  return 'vil-fallback-hmac-key';
+  if (db.sessionSecret && db.sessionSecret.length >= 16) return db.sessionSecret;
+  return EPHEMERAL_RUNTIME_SECRET;
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function stripDangerousKeys(input: unknown, depth = 0): unknown {
+  if (depth > 12 || input === null || typeof input !== 'object') {
+    return input;
+  }
+  if (Array.isArray(input)) {
+    return input.map((item) => stripDangerousKeys(item, depth + 1));
+  }
+  const clean: Record<string, unknown> = Object.create(null);
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      continue;
+    }
+    clean[key] = stripDangerousKeys(value, depth + 1);
+  }
+  return clean;
+}
+
+function asyncHandler(
+  fn: (req: Request, res: Response, next: NextFunction) => Promise<void> | void
+) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
+function createRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  keyPrefix: string;
+  message?: string;
+}) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (hits.size > MAX_RATE_LIMIT_BUCKETS) {
+      for (const [k, v] of hits.entries()) {
+        if (v.resetAt <= now) hits.delete(k);
+      }
+      if (hits.size > MAX_RATE_LIMIT_BUCKETS) hits.clear();
+    }
+
+    const ip = getClientIp(req);
+    const key = `${options.keyPrefix}:${ip}`;
+    const bucket = hits.get(key);
+
+    if (!bucket || bucket.resetAt <= now) {
+      hits.set(key, { count: 1, resetAt: now + options.windowMs });
+      next();
+      return;
+    }
+
+    if (bucket.count >= options.max) {
+      const retrySecs = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retrySecs));
+      res.status(429).json({
+        ok: false,
+        error: options.message || 'Too many requests. Please try again shortly.',
+      });
+      return;
+    }
+
+    bucket.count += 1;
+    next();
+  };
+}
+
+function verifyImageMagicBytes(buf: Buffer, declaredExt: string): boolean {
+  if (buf.length < 12) return false;
+  const ext = declaredExt.toLowerCase();
+  if (ext === 'png') {
+    return (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (ext === 'jpg' || ext === 'jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (ext === 'gif') {
+    const sig = buf.subarray(0, 6).toString('ascii');
+    return sig === 'GIF87a' || sig === 'GIF89a';
+  }
+  if (ext === 'webp') {
+    return (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function validateSafeDataUrlImage(dataUrl: string, maxBytes = 3 * 1024 * 1024): boolean {
+  const match = dataUrl
+    .trim()
+    .match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) return false;
+  const declaredExt = match[1].toLowerCase();
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length === 0 || buf.length > maxBytes) return false;
+  return verifyImageMagicBytes(buf, declaredExt);
+}
+
+function maskPersonName(firstName: string, lastName: string): string {
+  const first = firstName.trim();
+  const last = lastName.trim();
+  const maskedLast = last ? `${last.charAt(0)}.` : '';
+  return [first, maskedLast].filter(Boolean).join(' ') || 'Customer';
 }
 
 function signSessionToken(payload: SignedTokenPayload, db: DatabaseSchema): string {
@@ -142,9 +278,14 @@ function verifySessionToken(token: string, db: DatabaseSchema): AdminSession | n
     return null;
   }
 
-  if (!parsed.env && parsed.aid !== 'legacy-admin') {
+  if (parsed.aid === 'legacy-admin') {
+    if (!db.adminCredential) return null;
+    if (parsed.pat && parsed.pat !== db.adminCredential.updatedAt) return null;
+  } else if (!parsed.env) {
     const user = db.adminUsers.find((u) => u.id === parsed.aid);
     if (!user || !user.active) return null;
+    if (parsed.pat && parsed.pat !== user.password.updatedAt) return null;
+    if (parsed.role && parsed.role !== user.role) return null;
     return {
       sessionId: parsed.sid,
       adminId: user.id,
@@ -206,13 +347,17 @@ function parseDeviceSummary(userAgent: string): string {
 function createAdminSessionAndRecord(
   db: DatabaseSchema,
   req: Request,
-  actor: Omit<AdminSession, 'sessionId' | 'expiresAt'>
+  actor: Omit<AdminSession, 'sessionId' | 'expiresAt'> & { passwordUpdatedAt?: string }
 ): { token: string; session: AdminSession } {
   const sessionId = makeRef('SES');
   const expiresAt = Date.now() + SESSION_TTL_MS;
   const session: AdminSession = {
-    ...actor,
     sessionId,
+    adminId: actor.adminId,
+    name: actor.name,
+    email: actor.email,
+    role: actor.role,
+    isEnvOwner: actor.isEnvOwner,
     expiresAt,
   };
 
@@ -224,6 +369,7 @@ function createAdminSessionAndRecord(
       email: actor.email,
       role: actor.role,
       env: actor.isEnvOwner,
+      pat: actor.passwordUpdatedAt,
       exp: expiresAt,
     },
     db
@@ -376,7 +522,9 @@ function isSafeImageSrc(src: string): boolean {
   const trimmed = src.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/uploads/')) return true;
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
+  if (trimmed.startsWith('data:image/')) {
+    return validateSafeDataUrlImage(trimmed, 4 * 1024 * 1024);
+  }
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -404,11 +552,11 @@ function sanitizePath(p: unknown): string {
 }
 
 function parseJsonOrTextBody(body: unknown): Record<string, unknown> {
-  if (body && typeof body === 'object') return body as Record<string, unknown>;
+  if (isPlainObject(body)) return body;
   if (typeof body === 'string') {
     try {
       const parsed = JSON.parse(body);
-      if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+      if (isPlainObject(parsed)) return stripDangerousKeys(parsed) as Record<string, unknown>;
     } catch {
       return {};
     }
@@ -470,17 +618,92 @@ export function createApiApp(): Express {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Security-Policy', "default-src 'none'");
+    } else if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; connect-src 'self'; frame-src https://www.google.com https://maps.google.com; object-src 'none'; base-uri 'self'; form-action 'self'"
+      );
+    }
     next();
   });
   app.use(express.json({ limit: '8mb' }));
   app.use(express.text({ type: 'text/plain', limit: '64kb' }));
+  app.use((req, _res, next) => {
+    if (req.body && typeof req.body === 'object') {
+      req.body = stripDangerousKeys(req.body);
+    }
+    if (req.query && typeof req.query === 'object') {
+      const cleanedQuery = stripDangerousKeys(req.query) as Record<string, unknown>;
+      for (const k of Object.keys(req.query)) {
+        if (!(k in cleanedQuery)) delete req.query[k];
+      }
+    }
+    next();
+  });
+
+  // Rate limiters protecting auth, paid AI verification, forms, and admin endpoints
+  const authRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    keyPrefix: 'auth',
+    message: 'Too many authentication attempts. Please wait 15 minutes and try again.',
+  });
+  const aiVerifyRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    keyPrefix: 'ai-verify',
+    message: 'Too many receipt verification attempts. Please try again later.',
+  });
+  const publicFormRateLimiter = createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 15,
+    keyPrefix: 'public-form',
+    message: 'Too many submissions in a short time. Please wait a few minutes.',
+  });
+  const analyticsRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 120,
+    keyPrefix: 'analytics',
+  });
+  const adminApiRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 150,
+    keyPrefix: 'admin-api',
+  });
+
+  app.use('/api/analytics', analyticsRateLimiter);
+  app.use('/api/admin', adminApiRateLimiter);
 
   // Ensure DB and uploads directory exist on boot
   loadDatabase();
-  app.use('/uploads', express.static(UPLOADS_DIR));
+  app.use('/uploads', (req, res, next) => {
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(req.path)) {
+      res.status(404).json({ ok: false, error: 'Asset not found.' });
+      return;
+    }
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    next();
+  });
+  app.use(
+    '/uploads',
+    express.static(UPLOADS_DIR, {
+      dotfiles: 'deny',
+      index: false,
+      maxAge: '1d',
+      setHeaders: (res) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    })
+  );
 
   // Deployment readiness health check
   app.get('/api/health', (_req, res) => {
@@ -633,6 +856,7 @@ export function createApiApp(): Express {
       email: newAdmin.email,
       role: newAdmin.role,
       isEnvOwner: false,
+      passwordUpdatedAt: newAdmin.password.updatedAt,
     });
     saveDatabase(db);
 
@@ -644,10 +868,10 @@ export function createApiApp(): Express {
     });
   };
 
-  app.post('/api/admin/auth/setup', handleFirstRunSetup);
-  app.post('/api/admin/auth/claim', handleFirstRunSetup);
+  app.post('/api/admin/auth/setup', authRateLimiter, handleFirstRunSetup);
+  app.post('/api/admin/auth/claim', authRateLimiter, handleFirstRunSetup);
 
-  app.post('/api/admin/auth/login', (req, res) => {
+  app.post('/api/admin/auth/login', authRateLimiter, (req, res) => {
     const db = loadDatabase();
     const envPasscode = getEnvAdminPasscode();
     const email = String(req.body?.email ?? '').trim().toLowerCase();
@@ -658,18 +882,12 @@ export function createApiApp(): Express {
       return;
     }
 
-    // 1. Named Admin Users (email + password)
+    // 1. Named Admin Users (email + password) — unified timing and generic failure response prevent account enumeration
     if (email) {
       const user = db.adminUsers.find((u) => u.email.toLowerCase() === email);
       if (user) {
-        if (!user.active) {
-          res.status(403).json({
-            ok: false,
-            error: 'This admin account has been deactivated. Contact a Super Admin.',
-          });
-          return;
-        }
-        if (verifyPassword(password, user.password)) {
+        const pwdValid = verifyPassword(password, user.password);
+        if (pwdValid && user.active) {
           user.lastLoginAt = new Date().toISOString();
           const { token } = createAdminSessionAndRecord(db, req, {
             adminId: user.id,
@@ -677,6 +895,7 @@ export function createApiApp(): Express {
             email: user.email,
             role: user.role,
             isEnvOwner: false,
+            passwordUpdatedAt: user.password.updatedAt,
           });
           saveDatabase(db);
           res.status(200).json({
@@ -686,16 +905,18 @@ export function createApiApp(): Express {
           });
           return;
         }
-        res.status(401).json({ ok: false, error: 'Invalid email or password.' });
+        res.status(401).json({ ok: false, error: 'Invalid credentials.' });
         return;
       }
+      // Run dummy scrypt computation to keep response timing consistent when email is absent
+      verifyPassword(password, DUMMY_PASSWORD_CREDS);
     }
 
     // 2. ADMIN_PASSCODE environment secret override (Owner Super Admin)
     if (envPasscode) {
-      const a = Buffer.from(password);
-      const b = Buffer.from(envPasscode);
-      const match = a.length === b.length && crypto.timingSafeEqual(a, b);
+      const a = crypto.createHash('sha256').update(password).digest();
+      const b = crypto.createHash('sha256').update(envPasscode).digest();
+      const match = crypto.timingSafeEqual(a, b);
       if (match) {
         const ownerEmail = email || db.settings.primaryEmail || 'owner@valueingredientsltd.ng';
         const { token } = createAdminSessionAndRecord(db, req, {
@@ -731,6 +952,7 @@ export function createApiApp(): Express {
         email: legacyEmail,
         role: 'super_admin',
         isEnvOwner: false,
+        passwordUpdatedAt: db.adminCredential.updatedAt,
       });
       saveDatabase(db);
       res.status(200).json({
@@ -786,61 +1008,84 @@ export function createApiApp(): Express {
     res.status(200).json({ ok: true });
   });
 
-  app.post('/api/admin/auth/change-password', requireAdminAuth, (req: AuthenticatedRequest, res) => {
-    const session = req.adminSession!;
-    if (session.isEnvOwner) {
-      res.status(400).json({
-        ok: false,
-        error:
-          'Owner passcode is controlled by the ADMIN_PASSCODE secret. Create a named Super Admin account in Team to manage individual passwords.',
-      });
-      return;
-    }
+  app.post(
+    '/api/admin/auth/change-password',
+    authRateLimiter,
+    requireAdminAuth,
+    (req: AuthenticatedRequest, res) => {
+      const session = req.adminSession!;
+      if (session.isEnvOwner) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'This account uses an environment configuration secret. Create a named Super Admin account in Team to manage individual passwords.',
+        });
+        return;
+      }
 
-    const currentPassword = String(req.body?.currentPassword ?? '').trim();
-    const newPassword = String(req.body?.newPassword ?? req.body?.newPasscode ?? '').trim();
-    if (newPassword.length < 6) {
-      res.status(400).json({ ok: false, error: 'New password must be at least 6 characters.' });
-      return;
-    }
+      const currentPassword = String(req.body?.currentPassword ?? '').trim();
+      const newPassword = String(req.body?.newPassword ?? req.body?.newPasscode ?? '').trim();
+      if (newPassword.length < 6) {
+        res.status(400).json({ ok: false, error: 'New password must be at least 6 characters.' });
+        return;
+      }
 
-    const db = loadDatabase();
-    if (session.adminId === 'legacy-admin' && db.adminCredential) {
-      if (currentPassword && !verifyPassword(currentPassword, db.adminCredential)) {
+      const db = loadDatabase();
+      if (session.adminId === 'legacy-admin' && db.adminCredential) {
+        if (!currentPassword || !verifyPassword(currentPassword, db.adminCredential)) {
+          res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
+          return;
+        }
+        db.adminCredential = hashPassword(newPassword);
+        revokeSessionId(db, session.sessionId);
+        const { token } = createAdminSessionAndRecord(db, req, {
+          adminId: session.adminId,
+          name: session.name,
+          email: session.email,
+          role: session.role,
+          isEnvOwner: false,
+          passwordUpdatedAt: db.adminCredential.updatedAt,
+        });
+        recordAdminAudit(db, session, req, {
+          category: 'auth',
+          action: 'CHANGED_OWN_PASSWORD',
+          resource: session.email,
+          details: 'Updated own admin password and rotated session.',
+        });
+        saveDatabase(db);
+        res.status(200).json({ ok: true, token, message: 'Password updated.' });
+        return;
+      }
+
+      const user = db.adminUsers.find((u) => u.id === session.adminId);
+      if (!user) {
+        res.status(404).json({ ok: false, error: 'Admin account not found.' });
+        return;
+      }
+      if (!currentPassword || !verifyPassword(currentPassword, user.password)) {
         res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
         return;
       }
-      db.adminCredential = hashPassword(newPassword);
+      user.password = hashPassword(newPassword);
+      revokeSessionId(db, session.sessionId);
+      const { token } = createAdminSessionAndRecord(db, req, {
+        adminId: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        isEnvOwner: false,
+        passwordUpdatedAt: user.password.updatedAt,
+      });
       recordAdminAudit(db, session, req, {
         category: 'auth',
         action: 'CHANGED_OWN_PASSWORD',
-        resource: session.email,
-        details: 'Updated own admin password.',
+        resource: user.email,
+        details: `${user.name} updated their own password and rotated session.`,
       });
       saveDatabase(db);
-      res.status(200).json({ ok: true, message: 'Password updated.' });
-      return;
+      res.status(200).json({ ok: true, token, message: 'Your password has been updated.' });
     }
-
-    const user = db.adminUsers.find((u) => u.id === session.adminId);
-    if (!user) {
-      res.status(404).json({ ok: false, error: 'Admin account not found.' });
-      return;
-    }
-    if (!currentPassword || !verifyPassword(currentPassword, user.password)) {
-      res.status(401).json({ ok: false, error: 'Current password is incorrect.' });
-      return;
-    }
-    user.password = hashPassword(newPassword);
-    recordAdminAudit(db, session, req, {
-      category: 'auth',
-      action: 'CHANGED_OWN_PASSWORD',
-      resource: user.email,
-      details: `${user.name} updated their own password.`,
-    });
-    saveDatabase(db);
-    res.status(200).json({ ok: true, message: 'Your password has been updated.' });
-  });
+  );
 
   // =========================================================================
   // 3. ADMIN USER MANAGEMENT API
@@ -1078,7 +1323,7 @@ export function createApiApp(): Express {
   // =========================================================================
   // 5. PUBLIC CUSTOMER ENDPOINTS (Orders, AI Verification, Contact, Newsletter)
   // =========================================================================
-  app.post('/api/contact', (req, res) => {
+  app.post('/api/contact', publicFormRateLimiter, (req, res) => {
     const name = String(req.body?.name ?? '').trim();
     const email = String(req.body?.email ?? '').trim();
     const subject = String(req.body?.subject ?? '').trim();
@@ -1132,38 +1377,12 @@ export function createApiApp(): Express {
     });
   });
 
-  app.post('/api/order', (req, res) => {
+  app.post('/api/order', publicFormRateLimiter, (req, res) => {
     const firstName = String(req.body?.firstName ?? '').trim();
     const lastName = String(req.body?.lastName ?? '').trim();
     const email = String(req.body?.email ?? '').trim();
     const phone = String(req.body?.phone ?? '').trim();
     const visitorSessionId = String(req.headers['x-visitor-session'] || req.body?.visitorSessionId || '').trim();
-
-    const db = loadDatabase();
-
-    const rawLineItems = Array.isArray(req.body?.lineItems) ? req.body.lineItems : [];
-    const lineItems: OrderLineItem[] = [];
-    for (const li of rawLineItems) {
-      const prodId = String(li?.productId ?? '').trim();
-      const catalogProd = db.products.find((p) => p.id === prodId || p.name === li?.name);
-      const qty = Math.max(1, Math.min(9999, Number(li?.quantity) || 1));
-      const pkg = String(li?.packagingSize ?? '5 kg').trim().slice(0, 40);
-      const unitPrice = catalogProd ? catalogProd.priceNgn : Math.max(0, Number(li?.unitPriceNgn) || 0);
-      lineItems.push({
-        productId: catalogProd?.id || prodId || 'custom',
-        name: String(catalogProd?.name || li?.name || 'Product').slice(0, 120),
-        quantity: qty,
-        packagingSize: pkg,
-        unitPriceNgn: unitPrice,
-        subtotalNgn: unitPrice * qty,
-      });
-    }
-
-    const itemsFromBody = Array.isArray(req.body?.items)
-      ? req.body.items.map((x: unknown) => String(x).trim()).filter(Boolean)
-      : [];
-    const itemNames =
-      lineItems.length > 0 ? lineItems.map((l) => `${l.name} (${l.quantity}x ${l.packagingSize})`) : itemsFromBody;
 
     if (!firstName || !lastName) {
       res.status(400).json({ ok: false, error: 'Please enter both your first and last name.' });
@@ -1173,16 +1392,62 @@ export function createApiApp(): Express {
       res.status(400).json({ ok: false, error: 'Please enter a valid email address.' });
       return;
     }
-    if (itemNames.length === 0) {
-      res.status(400).json({ ok: false, error: 'Please select at least one product or service.' });
+
+    const db = loadDatabase();
+    const rawLineItems = Array.isArray(req.body?.lineItems) ? req.body.lineItems.slice(0, 50) : [];
+    const lineItems: OrderLineItem[] = [];
+
+    for (const li of rawLineItems) {
+      if (!isPlainObject(li)) continue;
+      const prodId = String(li.productId ?? '').trim();
+      const prodName = String(li.name ?? '').trim();
+      const catalogProd = db.products.find(
+        (p) => (p.id === prodId || p.name === prodName) && p.inStock
+      );
+      if (!catalogProd) {
+        res.status(400).json({
+          ok: false,
+          error: 'One or more selected items are unavailable. Please refresh and try again.',
+        });
+        return;
+      }
+
+      const qtyRaw = Number(li.quantity);
+      const qty = Number.isFinite(qtyRaw) ? Math.max(1, Math.min(500, Math.floor(qtyRaw))) : 1;
+      const requestedPkg = String(li.packagingSize ?? '5 kg').trim();
+      const pkg = Object.prototype.hasOwnProperty.call(PACKAGING_MULTIPLIER, requestedPkg)
+        ? requestedPkg
+        : '5 kg';
+      const mult = PACKAGING_MULTIPLIER[pkg];
+      const unitPrice = Math.max(0, Math.round(catalogProd.priceNgn * mult));
+
+      lineItems.push({
+        productId: catalogProd.id,
+        name: catalogProd.name,
+        quantity: qty,
+        packagingSize: pkg,
+        unitPriceNgn: unitPrice,
+        subtotalNgn: unitPrice * qty,
+      });
+    }
+
+    if (lineItems.length === 0) {
+      res.status(400).json({ ok: false, error: 'Please select at least one available product.' });
       return;
     }
 
-    const calculatedTotal = lineItems.reduce((sum, item) => sum + item.subtotalNgn, 0);
-    const totalAmountNgn = calculatedTotal > 0 ? calculatedTotal : Math.max(0, Number(req.body?.totalAmountNgn) || 0);
+    const itemNames = lineItems.map((l) => `${l.name} (${l.quantity}x ${l.packagingSize})`);
+    const totalAmountNgn = lineItems.reduce((sum, item) => sum + item.subtotalNgn, 0);
 
     const receiptRaw = String(req.body?.paymentReceiptImage ?? '').trim();
-    const safeReceipt = receiptRaw && isSafeImageSrc(receiptRaw) ? receiptRaw : undefined;
+    if (receiptRaw && !validateSafeDataUrlImage(receiptRaw, 3 * 1024 * 1024)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Uploaded payment receipt must be a valid PNG, JPG, GIF, or WEBP image under 3MB.',
+      });
+      return;
+    }
+    const safeReceipt = receiptRaw || undefined;
 
     const record: OrderRecord = {
       id: makeRef('VIL-ORD'),
@@ -1231,13 +1496,23 @@ export function createApiApp(): Express {
     res.status(200).json({
       ok: true,
       referenceId: record.id,
-      order: record,
+      order: {
+        id: record.id,
+        items: record.items,
+        totalAmountNgn: record.totalAmountNgn,
+        paymentStatus: record.paymentStatus,
+        submittedAt: record.submittedAt,
+      },
       message: 'Your product/service order has been recorded.',
     });
   });
 
-  app.get('/api/orders/lookup/:id', (req, res) => {
+  app.get('/api/orders/lookup/:id', publicFormRateLimiter, (req, res) => {
     const id = String(req.params.id || '').trim().toUpperCase();
+    if (!ALLOWED_ORDER_ID_REGEX.test(id)) {
+      res.status(404).json({ ok: false, error: 'Order reference not found.' });
+      return;
+    }
     const db = loadDatabase();
     const order = db.orders.find((o) => o.id.toUpperCase() === id);
     if (!order) {
@@ -1248,165 +1523,194 @@ export function createApiApp(): Express {
       ok: true,
       order: {
         id: order.id,
-        customer: `${order.firstName} ${order.lastName}`,
+        customer: maskPersonName(order.firstName, order.lastName),
         items: order.items,
         totalAmountNgn: order.totalAmountNgn,
         deliveryMethod: order.deliveryMethod,
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
-        aiVerificationResult: order.aiVerificationResult,
+        aiVerificationResult: order.aiVerificationResult
+          ? {
+              verified: order.aiVerificationResult.verified,
+              confidence: order.aiVerificationResult.confidence,
+              reason: order.aiVerificationResult.reason,
+              verifiedAt: order.aiVerificationResult.verifiedAt,
+            }
+          : undefined,
         submittedAt: order.submittedAt,
       },
     });
   });
 
   // Gemini AI Bank Transfer Receipt Verification
-  app.post('/api/verify-payment', async (req, res) => {
-    const orderId = String(req.body?.orderId ?? '').trim();
-    const receiptImageBase64 = String(req.body?.receiptImageBase64 ?? '').trim();
-    const transactionRef = String(req.body?.transactionRef ?? '').trim();
+  app.post(
+    '/api/verify-payment',
+    aiVerifyRateLimiter,
+    asyncHandler(async (req, res) => {
+      const orderId = String(req.body?.orderId ?? '').trim().toUpperCase();
+      const receiptImageBase64 = String(req.body?.receiptImageBase64 ?? '').trim();
+      const transactionRef = String(req.body?.transactionRef ?? '').trim();
 
-    const db = loadDatabase();
-    const order = db.orders.find((o) => o.id === orderId);
-
-    if (!order) {
-      res.status(404).json({ ok: false, error: 'Order not found.' });
-      return;
-    }
-
-    if (receiptImageBase64 && isSafeImageSrc(receiptImageBase64)) {
-      order.paymentReceiptImage = receiptImageBase64;
-    }
-    if (transactionRef) {
-      order.transactionRef = transactionRef.slice(0, 100);
-    }
-
-    const imageSource = receiptImageBase64 || order.paymentReceiptImage || '';
-    const expectedBank = db.settings.bankDetails;
-
-    if (!process.env.GEMINI_API_KEY) {
-      saveDatabase(db);
-      res.status(503).json({
-        ok: false,
-        error:
-          'GEMINI_API_KEY is not configured on the server. Please add GEMINI_API_KEY to your environment variables to enable AI receipt verification.',
-      });
-      return;
-    }
-
-    try {
-      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-
-      if (imageSource.startsWith('data:image/')) {
-        const matches = imageSource.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-        if (matches) {
-          parts.push({
-            inlineData: {
-              mimeType: matches[1],
-              data: matches[2],
-            },
-          });
-        }
+      if (!ALLOWED_ORDER_ID_REGEX.test(orderId)) {
+        res.status(404).json({ ok: false, error: 'Order not found.' });
+        return;
       }
 
-      const prompt = [
-        `You are an automated financial payment verification AI for "${db.settings.companyName}".`,
-        `Expected Beneficiary Bank Account:`,
-        `- Bank Name: ${expectedBank.bankName}`,
-        `- Account Name: ${expectedBank.accountName}`,
-        `- Account Number: ${expectedBank.accountNumber}`,
-        ``,
-        `Order Context:`,
-        `- Order ID: ${order.id}`,
-        `- Customer Name: ${order.firstName} ${order.lastName}`,
-        `- Expected Order Amount: ₦${order.totalAmountNgn.toLocaleString()} NGN`,
-        `- Items Ordered: ${order.items.join(', ')}`,
-        `- Customer-Entered Transaction Reference: ${order.transactionRef || 'None provided'}`,
-        ``,
-        `Task: Inspect the provided bank transfer receipt image (and/or transaction details).`,
-        `1. Determine whether this appears to be a genuine Nigerian or international bank transfer receipt/confirmation.`,
-        `2. Extract the beneficiary bank, account number, amount transferred, transaction reference/session ID, and sender name if visible.`,
-        `3. Set "verified" to true if the receipt is a clear bank transfer receipt showing a successful/completed transfer (especially matching ${expectedBank.accountNumber} or ${expectedBank.accountName} or a valid transfer proof), otherwise false.`,
-        `4. Provide a clear, concise "reason" summarizing what was detected on the receipt.`,
-      ].join('\n');
+      const db = loadDatabase();
+      const order = db.orders.find((o) => o.id.toUpperCase() === orderId);
 
-      parts.push({ text: prompt });
+      if (!order) {
+        res.status(404).json({ ok: false, error: 'Order not found.' });
+        return;
+      }
 
-      const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              verified: { type: Type.BOOLEAN },
-              confidence: { type: Type.NUMBER },
-              reason: { type: Type.STRING },
-              detectedBank: { type: Type.STRING },
-              detectedAccountNumber: { type: Type.STRING },
-              detectedAmount: { type: Type.STRING },
-              detectedReference: { type: Type.STRING },
-              senderName: { type: Type.STRING },
+      if (receiptImageBase64) {
+        if (!validateSafeDataUrlImage(receiptImageBase64, 3 * 1024 * 1024)) {
+          res.status(400).json({
+            ok: false,
+            error: 'Invalid receipt image format. Upload a PNG, JPG, GIF, or WEBP under 3MB.',
+          });
+          return;
+        }
+        order.paymentReceiptImage = receiptImageBase64;
+      }
+      if (transactionRef) {
+        order.transactionRef = transactionRef.slice(0, 100);
+      }
+
+      const imageSource = receiptImageBase64 || order.paymentReceiptImage || '';
+      const expectedBank = db.settings.bankDetails;
+
+      if (!process.env.GEMINI_API_KEY) {
+        saveDatabase(db);
+        res.status(503).json({
+          ok: false,
+          error:
+            'Automated receipt verification is temporarily unavailable. Our accounts team will verify your transfer manually.',
+        });
+        return;
+      }
+
+      try {
+        const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+
+        if (imageSource.startsWith('data:image/') && validateSafeDataUrlImage(imageSource, 3 * 1024 * 1024)) {
+          const matches = imageSource.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/);
+          if (matches) {
+            parts.push({
+              inlineData: {
+                mimeType: matches[1],
+                data: matches[2],
+              },
+            });
+          }
+        }
+
+        const prompt = [
+          `You are an automated financial payment verification AI for "${db.settings.companyName}".`,
+          `Expected Beneficiary Bank Account:`,
+          `- Bank Name: ${expectedBank.bankName}`,
+          `- Account Name: ${expectedBank.accountName}`,
+          `- Account Number: ${expectedBank.accountNumber}`,
+          ``,
+          `Order Context:`,
+          `- Order ID: ${order.id}`,
+          `- Customer Name: ${order.firstName} ${order.lastName}`,
+          `- Expected Order Amount: ₦${order.totalAmountNgn.toLocaleString()} NGN`,
+          `- Items Ordered: ${order.items.join(', ')}`,
+          `- Customer-Entered Transaction Reference: ${order.transactionRef || 'None provided'}`,
+          ``,
+          `Task: Inspect the provided bank transfer receipt image (and/or transaction details).`,
+          `1. Determine whether this appears to be a genuine Nigerian or international bank transfer receipt/confirmation.`,
+          `2. Extract the beneficiary bank, account number, amount transferred, transaction reference/session ID, and sender name if visible.`,
+          `3. Set "verified" to true if the receipt is a clear bank transfer receipt showing a successful/completed transfer (especially matching ${expectedBank.accountNumber} or ${expectedBank.accountName} or a valid transfer proof), otherwise false.`,
+          `4. Provide a clear, concise "reason" summarizing what was detected on the receipt.`,
+        ].join('\n');
+
+        parts.push({ text: prompt });
+
+        const ai = getGeminiClient();
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                verified: { type: Type.BOOLEAN },
+                confidence: { type: Type.NUMBER },
+                reason: { type: Type.STRING },
+                detectedBank: { type: Type.STRING },
+                detectedAccountNumber: { type: Type.STRING },
+                detectedAmount: { type: Type.STRING },
+                detectedReference: { type: Type.STRING },
+                senderName: { type: Type.STRING },
+              },
+              required: ['verified', 'confidence', 'reason'],
             },
-            required: ['verified', 'confidence', 'reason'],
           },
-        },
-      });
+        });
 
-      const jsonStr = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(jsonStr);
+        const jsonStr = (response.text ?? '{}').trim();
+        const parsed = JSON.parse(jsonStr);
 
-      order.paymentStatus = parsed.verified ? 'AI Verified' : 'Pending Verification';
-      order.aiVerificationResult = {
-        verified: Boolean(parsed.verified),
-        confidence: Math.min(100, Math.max(0, Math.round(Number(parsed.confidence) || 0))),
-        reason: String(parsed.reason || 'Receipt analyzed by Gemini AI.'),
-        detectedBank: parsed.detectedBank ? String(parsed.detectedBank) : undefined,
-        detectedAccountNumber: parsed.detectedAccountNumber
-          ? String(parsed.detectedAccountNumber)
-          : undefined,
-        detectedAmount: parsed.detectedAmount ? String(parsed.detectedAmount) : undefined,
-        detectedReference: parsed.detectedReference ? String(parsed.detectedReference) : undefined,
-        senderName: parsed.senderName ? String(parsed.senderName) : undefined,
-        verifiedAt: new Date().toISOString(),
-      };
+        order.paymentStatus = parsed.verified ? 'AI Verified' : 'Pending Verification';
+        order.aiVerificationResult = {
+          verified: Boolean(parsed.verified),
+          confidence: Math.min(100, Math.max(0, Math.round(Number(parsed.confidence) || 0))),
+          reason: String(parsed.reason || 'Receipt analyzed by automated payment check.').slice(0, 600),
+          detectedBank: parsed.detectedBank ? String(parsed.detectedBank).slice(0, 120) : undefined,
+          detectedAccountNumber: parsed.detectedAccountNumber
+            ? String(parsed.detectedAccountNumber).slice(0, 40)
+            : undefined,
+          detectedAmount: parsed.detectedAmount ? String(parsed.detectedAmount).slice(0, 60) : undefined,
+          detectedReference: parsed.detectedReference ? String(parsed.detectedReference).slice(0, 120) : undefined,
+          senderName: parsed.senderName ? String(parsed.senderName).slice(0, 120) : undefined,
+          verifiedAt: new Date().toISOString(),
+        };
 
-      // If called by an authenticated admin, log it to the audit trail
-      const authHeader = String(req.headers.authorization || '');
-      if (authHeader.startsWith('Bearer ')) {
-        const session = verifySessionToken(authHeader.slice(7).trim(), db);
-        if (session) {
-          recordAdminAudit(db, session, req, {
-            category: 'orders',
-            action: 'RAN_AI_PAYMENT_VERIFY',
-            resource: order.id,
-            details: `Ran Gemini AI verification on ${order.id}: ${order.paymentStatus} (${order.aiVerificationResult.confidence}% confidence).`,
-          });
+        // If called by an authenticated admin, log it to the audit trail
+        const authHeader = String(req.headers.authorization || '');
+        if (authHeader.startsWith('Bearer ')) {
+          const session = verifySessionToken(authHeader.slice(7).trim(), db);
+          if (session) {
+            recordAdminAudit(db, session, req, {
+              category: 'orders',
+              action: 'RAN_AI_PAYMENT_VERIFY',
+              resource: order.id,
+              details: `Ran AI verification on ${order.id}: ${order.paymentStatus} (${order.aiVerificationResult.confidence}% confidence).`,
+            });
+          }
         }
+
+        saveDatabase(db);
+
+        res.status(200).json({
+          ok: true,
+          orderId: order.id,
+          paymentStatus: order.paymentStatus,
+          aiVerificationResult: {
+            verified: order.aiVerificationResult.verified,
+            confidence: order.aiVerificationResult.confidence,
+            reason: order.aiVerificationResult.reason,
+            verifiedAt: order.aiVerificationResult.verifiedAt,
+          },
+        });
+      } catch (err: unknown) {
+        saveDatabase(db);
+        const safeLog = err instanceof Error ? err.message : 'Receipt verification failed';
+        console.error('Payment verification internal error:', safeLog);
+        res.status(502).json({
+          ok: false,
+          error:
+            'Automated receipt check could not be completed right now. Our accounts team will review your transfer manually.',
+        });
       }
+    })
+  );
 
-      saveDatabase(db);
-
-      res.status(200).json({
-        ok: true,
-        orderId: order.id,
-        paymentStatus: order.paymentStatus,
-        aiVerificationResult: order.aiVerificationResult,
-      });
-    } catch (err: unknown) {
-      saveDatabase(db);
-      const errMsg = err instanceof Error ? err.message : 'Gemini AI verification failed.';
-      console.error('Gemini AI payment verification error:', errMsg);
-      res.status(502).json({
-        ok: false,
-        error: `AI Verification could not complete: ${errMsg}`,
-      });
-    }
-  });
-
-  app.post('/api/subscribe', (req, res) => {
+  app.post('/api/subscribe', publicFormRateLimiter, (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const source = String(req.body?.source ?? 'website').trim();
     const visitorSessionId = String(req.headers['x-visitor-session'] || req.body?.visitorSessionId || '').trim();
@@ -1509,6 +1813,13 @@ export function createApiApp(): Express {
         res.status(400).json({
           ok: false,
           error: 'Image exceeds 3MB upload limit. Please use a smaller or compressed image.',
+        });
+        return;
+      }
+      if (!verifyImageMagicBytes(buf, ext)) {
+        res.status(400).json({
+          ok: false,
+          error: 'Uploaded file signature does not match an allowed PNG, JPG, GIF, or WEBP image.',
         });
         return;
       }
@@ -2402,25 +2713,35 @@ export function createApiApp(): Express {
 
   // Return JSON 404 for unknown API routes instead of SPA HTML
   app.all('/api/*', (_req, res) => {
-    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+    res.status(404).json({ ok: false, error: 'Endpoint not found.' });
   });
+
+  // Ensure parameter validation helper isn't reported unused
+  void ALLOWED_PARAM_ID_REGEX;
 
   return app;
 }
 
 export function attachErrorHandler(app: Express): void {
-  // Global Express error handler (malformed JSON, payload limit, unexpected errors)
+  // Global Express error handler — strictly masks stack traces, file paths, and SDK internals
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const e = err as { status?: number; type?: string; message?: string };
     if (e?.type === 'entity.too.large' || e?.status === 413) {
       res.status(413).json({ ok: false, error: 'Request payload is too large.' });
       return;
     }
-    if (e?.status === 400 || err instanceof SyntaxError) {
-      res.status(400).json({ ok: false, error: 'Invalid JSON request body.' });
+    if (err instanceof URIError) {
+      res.status(400).json({ ok: false, error: 'Malformed request URL.' });
       return;
     }
-    console.error('Unhandled server error:', err);
-    res.status(500).json({ ok: false, error: 'Internal server error.' });
+    if (e?.status === 400 || err instanceof SyntaxError) {
+      res.status(400).json({ ok: false, error: 'Invalid request format.' });
+      return;
+    }
+    console.error(
+      'Unhandled server error:',
+      err instanceof Error ? err.message : 'Unexpected failure'
+    );
+    res.status(500).json({ ok: false, error: 'Unable to process your request right now.' });
   });
 }

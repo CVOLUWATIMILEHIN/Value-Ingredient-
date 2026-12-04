@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { ASSETS } from '../data/siteData';
 import { useCms } from '../context/CmsContext';
-import { Reveal } from './Reveal';
+import { AnimatedRule, Reveal } from './Reveal';
 import { getVisitorSessionId } from '../utils/visitorTracking';
 
 interface SubscribeSectionProps {
@@ -60,7 +60,7 @@ export function SubscribeSection({ source = 'home' }: SubscribeSectionProps) {
 
       <div className="relative z-10 max-w-[820px] mx-auto px-5 sm:px-8 text-center">
         <Reveal animation="fadeInUp">
-          <div className="w-16 h-[3px] bg-[#1ecd56] mx-auto mb-6" />
+          <AnimatedRule origin="center" className="w-16 h-[3px] bg-[#1ecd56] mx-auto mb-6" />
           <h2 className="font-display text-3xl sm:text-4xl md:text-[42px] font-semibold text-white leading-tight">
             {cms.settings.subscribeTitle}
           </h2>

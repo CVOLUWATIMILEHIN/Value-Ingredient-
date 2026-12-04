@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Leaf } from 'lucide-react';
 
 interface SafeImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
@@ -10,9 +10,22 @@ export function SafeImage({
   alt,
   className = '',
   fallbackLabel,
+  onLoad,
+  onError,
   ...rest
 }: SafeImageProps) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -31,11 +44,21 @@ export function SafeImage({
 
   return (
     <img
+      ref={imgRef}
       src={src}
       alt={alt}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className={className}
+      onLoad={(e) => {
+        setLoaded(true);
+        onLoad?.(e);
+      }}
+      onError={(e) => {
+        setFailed(true);
+        onError?.(e);
+      }}
+      className={`transition-opacity duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        loaded ? 'opacity-100' : 'opacity-0'
+      } ${className}`}
       {...rest}
     />
   );

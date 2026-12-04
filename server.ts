@@ -35,7 +35,7 @@ async function startServer() {
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);
       } else {
-        res.status(404).send('Build not found');
+        res.status(503).json({ ok: false, error: 'Service is currently unavailable.' });
       }
     });
   }
@@ -48,6 +48,6 @@ async function startServer() {
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error('Failed to start server:', err instanceof Error ? err.message : 'Unknown error');
   process.exit(1);
 });

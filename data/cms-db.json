@@ -1,5 +1,5 @@
 {
-  "sessionSecret": "vil-prod-hmac-key-2026-9b4e1d7c3a8f5021e6c94d7a1283f0b5",
+  "sessionSecret": null,
   "revokedSessionIds": [],
   "adminCredential": null,
   "adminUsers": [],

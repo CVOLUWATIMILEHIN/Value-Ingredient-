@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { ASSETS, COUNTRIES } from '../data/siteData';
 import { useCms } from '../context/CmsContext';
-import { Reveal } from '../components/Reveal';
+import { AnimatedRule, HeroBackdrop, Reveal } from '../components/Reveal';
 import { SafeImage } from '../components/SafeImage';
 import { SubscribeSection } from '../components/SubscribeSection';
 import { WhatsAppIcon } from '../components/SocialIcons';
@@ -311,73 +311,80 @@ export function ProductsPage() {
   return (
     <div>
       {/* 1. HERO BANNER */}
-      <section
-        className="relative min-h-[420px] md:min-h-[480px] flex items-center bg-cover bg-center bg-no-repeat"
-        style={{ backgroundImage: `url(${ASSETS.subscribeBg})` }}
-      >
-        <div className="absolute inset-0 bg-[#181e19]/78" aria-hidden="true" />
+      <section className="relative min-h-[420px] md:min-h-[480px] flex items-center overflow-hidden bg-[#181e19]">
+        <HeroBackdrop imageUrl={ASSETS.subscribeBg} overlayClassName="bg-[#181e19]/78" />
         <div className="relative z-10 max-w-[1200px] w-full mx-auto px-5 sm:px-8 pt-28 pb-16">
-          <Reveal animation="fadeInUp" immediate className="max-w-3xl">
-            <div className="w-16 h-[3px] bg-[#1ecd56] mb-5" />
-            <h1 className="font-display text-4xl sm:text-5xl lg:text-[54px] font-semibold text-white leading-tight">
-              Our Products &amp; Services
-            </h1>
-            <p className="mt-5 text-white/90 text-base sm:text-[17px] leading-[1.78]">
-              At {settings.companyName}, we are committed to nourishing lives through a wide range
-              of high-quality, natural food products and professional agribusiness services. Order
-              directly online and pay via Bank Transfer with instant AI receipt verification.
-            </p>
-          </Reveal>
+          <div className="max-w-3xl">
+            <AnimatedRule immediate delay={0.04} className="w-16 h-[3px] bg-[#1ecd56] mb-5" />
+            <Reveal animation="fadeInUp" immediate delay={0.08}>
+              <h1 className="font-display text-4xl sm:text-5xl lg:text-[54px] font-semibold text-white leading-tight">
+                Our Products &amp; Services
+              </h1>
+            </Reveal>
+            <Reveal animation="fadeInUp" immediate delay={0.16}>
+              <p className="mt-5 text-white/90 text-base sm:text-[17px] leading-[1.78]">
+                At {settings.companyName}, we are committed to nourishing lives through a wide range
+                of high-quality, natural food products and professional agribusiness services. Order
+                directly online and pay via Bank Transfer with instant AI receipt verification.
+              </p>
+            </Reveal>
+          </div>
         </div>
       </section>
 
       {/* 2. DYNAMIC SERVICES OVERVIEW */}
       {services.length > 0 && (
-        <section id="services" className="py-20 md:py-24 bg-white scroll-mt-24">
+        <section id="services" className="py-20 md:py-24 bg-white scroll-mt-24 overflow-x-clip">
           <div className="max-w-[1200px] mx-auto px-5 sm:px-8 space-y-20">
             {services.map((svc, idx) => {
               const reversed = idx % 2 === 1;
               return (
-                <Reveal key={svc.id} animation="fadeInUp">
-                  <div
-                    className={`grid grid-cols-1 lg:grid-cols-12 gap-10 items-center ${
-                      idx > 0 ? 'pt-10 border-t border-[#e2ebe2]' : ''
-                    }`}
+                <div
+                  key={svc.id}
+                  className={`grid grid-cols-1 lg:grid-cols-12 gap-10 items-center ${
+                    idx > 0 ? 'pt-10 border-t border-[#e2ebe2]' : ''
+                  }`}
+                >
+                  <Reveal
+                    animation={reversed ? 'fadeInRight' : 'fadeInLeft'}
+                    className={`lg:col-span-6 ${reversed ? 'lg:order-2' : ''}`}
                   >
-                    <div className={`lg:col-span-6 ${reversed ? 'lg:order-2' : ''}`}>
-                      <div className="overflow-hidden border border-[#e2ebe2] bg-[#f1f6f2]">
-                        <SafeImage
-                          src={svc.image}
-                          alt={svc.title}
-                          loading="lazy"
-                          className="w-full aspect-[16/10] object-cover"
-                        />
-                      </div>
+                    <div className="group overflow-hidden border border-[#e2ebe2] bg-[#f1f6f2]">
+                      <SafeImage
+                        src={svc.image}
+                        alt={svc.title}
+                        loading="lazy"
+                        className="w-full aspect-[16/10] object-cover vil-img-zoom"
+                      />
                     </div>
-                    <div className={`lg:col-span-6 ${reversed ? 'lg:order-1' : ''}`}>
-                      <div className="w-12 h-[2px] bg-[#1ecd56] mb-3.5" />
-                      <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#181e19] mb-4">
-                        {svc.title}
-                      </h2>
-                      <p className="text-[#5f695f] text-base leading-relaxed mb-5">
-                        {svc.description}
-                      </p>
-                      {svc.bullets.length > 0 && (
-                        <ul className="space-y-2.5">
-                          {svc.bullets.map((bullet) => (
-                            <li
-                              key={bullet}
-                              className="flex items-start gap-3 font-display text-[15px] font-medium text-[#181e19]"
-                            >
-                              <Check className="w-4 h-4 text-[#1ecd56] shrink-0 mt-1 stroke-[2.5]" />
-                              <span>{bullet}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  </div>
-                </Reveal>
+                  </Reveal>
+                  <Reveal
+                    animation={reversed ? 'fadeInLeft' : 'fadeInRight'}
+                    delay={0.08}
+                    className={`lg:col-span-6 ${reversed ? 'lg:order-1' : ''}`}
+                  >
+                    <AnimatedRule className="w-12 h-[2px] bg-[#1ecd56] mb-3.5" />
+                    <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#181e19] mb-4">
+                      {svc.title}
+                    </h2>
+                    <p className="text-[#5f695f] text-base leading-relaxed mb-5">
+                      {svc.description}
+                    </p>
+                    {svc.bullets.length > 0 && (
+                      <ul className="space-y-2.5">
+                        {svc.bullets.map((bullet) => (
+                          <li
+                            key={bullet}
+                            className="flex items-start gap-3 font-display text-[15px] font-medium text-[#181e19] transition-transform duration-200 hover:translate-x-1"
+                          >
+                            <Check className="w-4 h-4 text-[#1ecd56] shrink-0 mt-1 stroke-[2.5]" />
+                            <span>{bullet}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Reveal>
+                </div>
               );
             })}
           </div>
@@ -385,61 +392,58 @@ export function ProductsPage() {
       )}
 
       {/* 3. OUR PRODUCTS & HIGHLIGHTED CATALOG */}
-      <section className="py-20 md:py-24 bg-[#f1f6f2]">
+      <section className="py-20 md:py-24 bg-[#f1f6f2] overflow-x-clip">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-8">
-          <Reveal animation="fadeInUp">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center mb-16">
-              <div className="lg:col-span-7">
-                <div className="overflow-hidden border border-[#e2ebe2] bg-white p-4">
-                  <SafeImage
-                    src={ASSETS.productsComposite}
-                    alt="Royal Value Foods product range composite"
-                    loading="lazy"
-                    className="w-full h-auto object-contain"
-                  />
-                </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center mb-16">
+            <Reveal animation="fadeInLeft" className="lg:col-span-7">
+              <div className="group overflow-hidden border border-[#e2ebe2] bg-white p-4">
+                <SafeImage
+                  src={ASSETS.productsComposite}
+                  alt="Royal Value Foods product range composite"
+                  loading="lazy"
+                  className="w-full h-auto object-contain vil-img-zoom"
+                />
               </div>
-              <div className="lg:col-span-5">
-                <div className="w-14 h-[2px] bg-[#1ecd56] mb-4" />
-                <h2 className="font-display text-3xl sm:text-[36px] font-semibold text-[#181e19] mb-6">
-                  Our Products
-                </h2>
-                <ul className="space-y-3">
-                  {products.slice(0, 7).map((item) => (
-                    <li
-                      key={item.id}
-                      className="flex items-center justify-between gap-3 font-display text-sm sm:text-base font-medium text-[#181e19] border-b border-[#d8e4d8] pb-2"
-                    >
-                      <span className="flex items-center gap-3">
-                        <span className="w-5 h-5 rounded-full bg-[#1ecd56] text-white flex items-center justify-center shrink-0">
-                          <Check className="w-3 h-3 stroke-[2.5]" />
-                        </span>
-                        <span>{item.name}</span>
+            </Reveal>
+            <Reveal animation="fadeInRight" delay={0.08} className="lg:col-span-5">
+              <AnimatedRule className="w-14 h-[2px] bg-[#1ecd56] mb-4" />
+              <h2 className="font-display text-3xl sm:text-[36px] font-semibold text-[#181e19] mb-6">
+                Our Products
+              </h2>
+              <ul className="space-y-3">
+                {products.slice(0, 7).map((item) => (
+                  <li
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 font-display text-sm sm:text-base font-medium text-[#181e19] border-b border-[#d8e4d8] pb-2 transition-transform duration-200 hover:translate-x-1"
+                  >
+                    <span className="flex items-center gap-3">
+                      <span className="w-5 h-5 rounded-full bg-[#1ecd56] text-white flex items-center justify-center shrink-0">
+                        <Check className="w-3 h-3 stroke-[2.5]" />
                       </span>
-                      <span className="text-xs font-semibold text-[#181e19] tabular-nums">
-                        ₦{item.priceNgn.toLocaleString()}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </Reveal>
+                      <span>{item.name}</span>
+                    </span>
+                    <span className="text-xs font-semibold text-[#181e19] tabular-nums">
+                      ₦{item.priceNgn.toLocaleString()}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Reveal>
+          </div>
 
           <Reveal animation="fadeInUp">
             <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#181e19] mb-8">
               Highlighted Products
             </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {(highlightedProducts.length > 0 ? highlightedProducts : products.slice(0, 6)).map(
-                (item, idx) => (
-                  <div
-                    key={item.id}
-                    className="bg-white border border-[#e2ebe2] p-7 flex flex-col justify-between gap-4"
-                  >
+          </Reveal>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {(highlightedProducts.length > 0 ? highlightedProducts : products.slice(0, 6)).map(
+              (item, idx) => (
+                <Reveal key={item.id} animation="fadeInUp" delay={(idx % 2) * 0.08}>
+                  <div className="group vil-card h-full bg-white border border-[#e2ebe2] p-7 flex flex-col justify-between gap-4">
                     <div>
                       <div className="flex items-start justify-between gap-3 mb-2">
-                        <h4 className="font-display text-lg font-semibold text-[#181e19]">
+                        <h4 className="font-display text-lg font-semibold text-[#181e19] transition-colors duration-200 group-hover:text-[#1ecd56]">
                           <span className="text-[#1ecd56] tabular-nums mr-2">
                             {String(idx + 1).padStart(2, '0')}.
                           </span>
@@ -466,10 +470,10 @@ export function ProductsPage() {
                       </a>
                     </div>
                   </div>
-                )
-              )}
-            </div>
-          </Reveal>
+                </Reveal>
+              )
+            )}
+          </div>
         </div>
       </section>
 
@@ -483,7 +487,7 @@ export function ProductsPage() {
                   <p className="text-[#181e19] text-lg sm:text-xl leading-[1.75] italic">
                     “{partnerTestimonial.quote}”
                   </p>
-                  <div className="w-14 h-[2px] bg-[#1ecd56] my-5" />
+                  <AnimatedRule className="w-14 h-[2px] bg-[#1ecd56] my-5" />
                   <p className="font-display text-lg font-semibold text-[#181e19]">
                     {partnerTestimonial.author}
                   </p>
@@ -492,9 +496,9 @@ export function ProductsPage() {
                   </p>
                 </div>
                 <div className="lg:col-span-4">
-                  <div className="relative pl-4 pb-4">
+                  <div className="group relative pl-4 pb-4">
                     <div
-                      className="absolute left-0 bottom-0 w-4/5 h-4/5 vil-dots-bg opacity-70 pointer-events-none"
+                      className="absolute left-0 bottom-0 w-4/5 h-4/5 vil-dots-bg opacity-70 pointer-events-none transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:-translate-x-1 group-hover:translate-y-1"
                       aria-hidden="true"
                     />
                     <div className="relative overflow-hidden border border-[#e2ebe2] bg-white">
@@ -502,7 +506,7 @@ export function ProductsPage() {
                         src={ASSETS.ceoPortrait}
                         alt={settings.ceoName}
                         loading="lazy"
-                        className="w-full aspect-[4/5] object-cover object-top"
+                        className="w-full aspect-[4/5] object-cover object-top vil-img-zoom"
                       />
                     </div>
                   </div>
@@ -517,7 +521,7 @@ export function ProductsPage() {
       <section id="request-form" className="py-20 md:py-24 bg-[#f1f6f2] scroll-mt-24">
         <div className="max-w-[1000px] mx-auto px-5 sm:px-8">
           <Reveal animation="fadeInDown" className="text-center mb-10">
-            <div className="w-14 h-[2px] bg-[#1ecd56] mx-auto mb-4" />
+            <AnimatedRule origin="center" className="w-14 h-[2px] bg-[#1ecd56] mx-auto mb-4" />
             <h2 className="font-display text-3xl sm:text-[40px] font-semibold text-[#181e19]">
               Order Products &amp; Pay via Bank Transfer
             </h2>
